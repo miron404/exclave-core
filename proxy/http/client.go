@@ -101,7 +101,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 			ReadIdleTimeout: time.Second * 15,
 		},
 		socketTransport: &http2.Transport{
-			ReadIdleTimeout: internet.LongLivedKeepalive,
+			ReadIdleTimeout: 4 * time.Minute,
 		},
 		cachedH2Conns: make(map[net.Destination]*list.List),
 		connectUDP:    config.ConnectUdp,
@@ -468,10 +468,7 @@ func (c *Client) setupHTTPTunnel(ctx context.Context, dest net.Destination, targ
 	if err != nil {
 		return nil, nil, err
 	}
-	// Left to the dialer, the socket probes every 15 seconds of idling, and a
-	// path that dies with data in flight is only given up after the kernel's
-	// retransmissions run out, a quarter of an hour later.
-	hasSocket, err := internet.TuneLongLivedTCP(rawConn, internet.LongLivedKeepalive, internet.LongLivedUserTimeout)
+	hasSocket, err := internet.TuneHTTPProxySocket(rawConn)
 	if err != nil {
 		newError("failed to tune the connection to the proxy").Base(err).AtDebug().WriteToLog(session.ExportIDToError(ctx))
 	}

@@ -1,6 +1,7 @@
 package internet
 
 import (
+	"context"
 	gonet "net"
 	"time"
 )
@@ -8,12 +9,7 @@ import (
 // Defaults for a TCP connection meant to sit idle for long stretches, such as
 // a tunnel's single connection to its server.
 const (
-	// LongLivedKeepalive is how long such a connection may sit idle before
-	// the kernel probes it, and what every dialed socket gets unless its
-	// outbound says otherwise (see quietenIdleTCP). Go's default of 15
-	// seconds is a radio wakeup four times a minute for every idle
-	// connection on a phone; four minutes keeps the mapping of most carrier
-	// NATs alive at a sixteenth of that.
+	// LongLivedKeepalive is the default outbound TCP idle time.
 	LongLivedKeepalive = 4 * time.Minute
 
 	// LongLivedUserTimeout is how long sent data may go unacknowledged
@@ -25,6 +21,31 @@ const (
 	longLivedKeepaliveRetry = 15 * time.Second
 	longLivedKeepaliveCount = 3
 )
+
+// TCPKeepalivePolicy is copied into the owning instance's context at creation.
+type TCPKeepalivePolicy struct {
+	idle, interval time.Duration
+}
+
+type tcpKeepaliveKey struct{}
+
+func NewTCPKeepalivePolicy(idle, interval int32) (TCPKeepalivePolicy, error) {
+	if idle < 15 || idle > 3600 || interval < 5 || interval > 120 {
+		return TCPKeepalivePolicy{}, newError("outbound TCP keepalive requires idle 15–3600 s and interval 5–120 s")
+	}
+	return TCPKeepalivePolicy{time.Duration(idle) * time.Second, time.Duration(interval) * time.Second}, nil
+}
+
+func (p TCPKeepalivePolicy) WithContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, tcpKeepaliveKey{}, p)
+}
+
+func TCPKeepaliveFromContext(ctx context.Context) TCPKeepalivePolicy {
+	if p, ok := ctx.Value(tcpKeepaliveKey{}).(TCPKeepalivePolicy); ok && p.idle != 0 {
+		return p
+	}
+	return TCPKeepalivePolicy{LongLivedKeepalive, longLivedKeepaliveRetry}
+}
 
 // TCPConnOf digs the socket out of the wrappers the dialer and the security
 // layers put around it, or returns nil when there is none, as for a
@@ -61,7 +82,7 @@ func TuneLongLivedTCP(conn gonet.Conn, keepalive, userTimeout time.Duration) (bo
 		err = tcpConn.SetKeepAliveConfig(gonet.KeepAliveConfig{
 			Enable:   true,
 			Idle:     keepalive,
-			Interval: longLivedKeepaliveRetry,
+			Interval: -1, // keep the interval selected on the physical socket
 			Count:    longLivedKeepaliveCount,
 		})
 	} else {
@@ -82,18 +103,29 @@ func TuneLongLivedTCP(conn gonet.Conn, keepalive, userTimeout time.Duration) (bo
 // the VPN's protected one take that default. A probe on a socket that sits
 // idle is a radio wakeup, and through a VPN every connection an app keeps
 // idle is one of these sockets, probed although the app never asked for it.
-func quietenIdleTCP(conn gonet.Conn, sockopt *SocketConfig) {
+func quietenIdleTCP(ctx context.Context, conn gonet.Conn, sockopt *SocketConfig) error {
 	if sockopt != nil && (sockopt.TcpKeepAliveIdle != 0 || sockopt.TcpKeepAliveInterval != 0) {
-		return
+		return nil
 	}
 	tcpConn, ok := conn.(*gonet.TCPConn)
 	if !ok {
-		return
+		return nil
 	}
-	_ = tcpConn.SetKeepAliveConfig(gonet.KeepAliveConfig{
+	policy := TCPKeepaliveFromContext(ctx)
+	return tcpConn.SetKeepAliveConfig(gonet.KeepAliveConfig{
 		Enable:   true,
-		Idle:     LongLivedKeepalive,
-		Interval: longLivedKeepaliveRetry,
+		Idle:     policy.idle,
+		Interval: policy.interval,
 		Count:    longLivedKeepaliveCount,
 	})
+}
+
+// TuneHTTPProxySocket retains the dialer's keepalive state and timing. The
+// HTTP proxy has its own probe budget and timeout for unacknowledged data.
+func TuneHTTPProxySocket(conn gonet.Conn) (bool, error) {
+	tcp := TCPConnOf(conn)
+	if tcp == nil {
+		return false, nil
+	}
+	return true, tuneHTTPProxySocket(tcp)
 }

@@ -447,6 +447,9 @@ func (h *Handler) Dial(ctx context.Context, dest net.Destination) (internet.Conn
 		ctx = session.SetTransportLayerProxyTagToContext(ctx, tag)
 	}
 
+	// A dispatch, mux worker, or auxiliary test can supply its own context.
+	// Use the policy captured when this outbound was created.
+	ctx = internet.TCPKeepaliveFromContext(h.ctx).WithContext(ctx)
 	ctx = envctx.ContextWithEnvironment(ctx, h.transportEnvironment)
 	ctx = session.ContextWithConnectionPool(ctx, h.connectionPool)
 	conn, err := internet.Dial(ctx, dest, h.streamSettings)

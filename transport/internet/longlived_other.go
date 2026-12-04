@@ -8,3 +8,5 @@ import (
 )
 
 func setTCPUserTimeout(*gonet.TCPConn, time.Duration) error { return nil }
+
+func tuneHTTPProxySocket(*gonet.TCPConn) error { return nil }

@@ -115,7 +115,9 @@ func DialSystem(ctx context.Context, dest net.Destination, sockopt *SocketConfig
 		return nil, err
 	}
 	if dest.Network == net.Network_TCP {
-		quietenIdleTCP(rawConn, sockopt)
+		if err := quietenIdleTCP(ctx, rawConn, sockopt); err != nil {
+			newError("failed to apply outbound TCP keepalive").Base(err).AtWarning().WriteToLog(session.ExportIDToError(ctx))
+		}
 	}
 	connectionPool := session.ConnectionPoolFromContext(ctx)
 	if dest.Network == net.Network_TCP && sockopt != nil && sockopt.TlsFragmentation != nil && (sockopt.TlsFragmentation.TlsRecordFragmentation || sockopt.TlsFragmentation.TcpSegmentation) {
