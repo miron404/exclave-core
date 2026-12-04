@@ -25,6 +25,8 @@ on:
       - "proxy/wireguard/netstack/**"
       - "proxy/loopback/**"
       - "proxy/http/**"
+      - "app/proxyman/outbound/**"
+      - "transport/internet/dialer.go"
       - "transport/internet/longlived*.go"
       - "infra/conf/v4/warpmasque.go"
       - "go.mod"
@@ -49,10 +51,10 @@ jobs:
           cache-dependency-path: ./go.sum
 
       - name: Vet
-        run: go vet ./common/speedtest/... ./proxy/warpmasque/... ./proxy/masque/... ./proxy/wireguard/netstack/... ./proxy/loopback/... ./proxy/http/... ./transport/internet/ ./transport/internet/reality/... ./infra/conf/cfgcommon/tlscfg/...
+        run: go vet ./app/proxyman/outbound/ ./common/speedtest/... ./proxy/warpmasque/... ./proxy/masque/... ./proxy/wireguard/netstack/... ./proxy/loopback/... ./proxy/http/... ./transport/internet/ ./transport/internet/reality/... ./infra/conf/cfgcommon/tlscfg/...
 
       - name: Run tests
-        run: go test -race -count=1 ./common/speedtest/... ./proxy/warpmasque/... ./proxy/masque/... ./proxy/wireguard/netstack/... ./proxy/loopback/... ./proxy/http/... ./transport/internet/ ./transport/internet/reality/... ./infra/conf/cfgcommon/tlscfg/... ./infra/conf/v4/...
+        run: go test -race -count=1 ./app/proxyman/outbound/ ./common/speedtest/... ./proxy/warpmasque/... ./proxy/masque/... ./proxy/wireguard/netstack/... ./proxy/loopback/... ./proxy/http/... ./transport/internet/ ./transport/internet/reality/... ./infra/conf/cfgcommon/tlscfg/... ./infra/conf/v4/...
 
       - name: Build for Android
         env:
