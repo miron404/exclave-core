@@ -453,7 +453,7 @@ func (o *Outbound) http2Transport(dialer internet.Dialer, tlsConfig *tls.Config)
 			if err != nil {
 				return nil, err
 			}
-			o.tuneHTTP2Socket(conn)
+			o.tuneHTTP2Socket(conn, dialer)
 			tlsConn := tls.Client(conn, h2TLSConfig)
 			if err := tlsConn.HandshakeContext(ctx); err != nil {
 				_ = conn.Close()

@@ -49,7 +49,7 @@ func TestHTTP2SocketIsTuned(t *testing.T) {
 		}
 		// Wrapped the way the core dialer hands it over.
 		conn := &internet.StatCouterConnection{Connection: dialed}
-		(&Outbound{tcpKeepalivePeriod: c.period}).tuneHTTP2Socket(conn)
+		(&Outbound{tcpKeepalivePeriod: c.period}).tuneHTTP2Socket(conn, nil)
 
 		raw, _ := dialed.(*gonet.TCPConn).SyscallConn()
 		_ = raw.Control(func(fd uintptr) {

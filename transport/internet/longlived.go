@@ -18,8 +18,8 @@ const (
 	// nothing is, since it needs no timer of its own.
 	LongLivedUserTimeout = 30 * time.Second
 
-	longLivedKeepaliveRetry = 15 * time.Second
-	longLivedKeepaliveCount = 3
+	DefaultTCPKeepaliveInterval = 15 * time.Second
+	longLivedKeepaliveCount     = 3
 )
 
 // TCPKeepalivePolicy is copied into the owning instance's context at creation.
@@ -36,6 +36,15 @@ func NewTCPKeepalivePolicy(idle, interval int32) (TCPKeepalivePolicy, error) {
 	return TCPKeepalivePolicy{time.Duration(idle) * time.Second, time.Duration(interval) * time.Second}, nil
 }
 
+// RetryInterval resolves the retry field for a protocol that supplies its own
+// idle time. A negative sockopt leaves the physical socket interval alone.
+func (p TCPKeepalivePolicy) RetryInterval(opt *SocketConfig) time.Duration {
+	if interval := opt.GetTcpKeepAliveInterval(); interval != 0 {
+		return time.Duration(interval) * time.Second
+	}
+	return p.interval
+}
+
 func (p TCPKeepalivePolicy) WithContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, tcpKeepaliveKey{}, p)
 }
@@ -44,7 +53,7 @@ func TCPKeepaliveFromContext(ctx context.Context) TCPKeepalivePolicy {
 	if p, ok := ctx.Value(tcpKeepaliveKey{}).(TCPKeepalivePolicy); ok && p.idle != 0 {
 		return p
 	}
-	return TCPKeepalivePolicy{LongLivedKeepalive, longLivedKeepaliveRetry}
+	return TCPKeepalivePolicy{LongLivedKeepalive, DefaultTCPKeepaliveInterval}
 }
 
 // TCPConnOf digs the socket out of the wrappers the dialer and the security
@@ -73,6 +82,12 @@ func TCPConnOf(conn gonet.Conn) *gonet.TCPConn {
 // connection given up once sent data goes unacknowledged for userTimeout. It
 // reports whether there was a socket to tune.
 func TuneLongLivedTCP(conn gonet.Conn, keepalive, userTimeout time.Duration) (bool, error) {
+	return TuneTCPKeepalive(conn, keepalive, DefaultTCPKeepaliveInterval, userTimeout)
+}
+
+// TuneTCPKeepalive applies a protocol-specific policy if the stream owns a
+// TCP socket. A zero idle disables keepalive, including when a timeout is set.
+func TuneTCPKeepalive(conn gonet.Conn, keepalive, interval, userTimeout time.Duration) (bool, error) {
 	tcpConn := TCPConnOf(conn)
 	if tcpConn == nil {
 		return false, nil
@@ -82,7 +97,7 @@ func TuneLongLivedTCP(conn gonet.Conn, keepalive, userTimeout time.Duration) (bo
 		err = tcpConn.SetKeepAliveConfig(gonet.KeepAliveConfig{
 			Enable:   true,
 			Idle:     keepalive,
-			Interval: -1, // keep the interval selected on the physical socket
+			Interval: interval,
 			Count:    longLivedKeepaliveCount,
 		})
 	} else {

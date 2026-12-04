@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"context"
 	"sync"
+	"time"
 
 	sing_mux "github.com/sagernet/sing-mux"
 	"github.com/sagernet/sing/common/bufio"
@@ -375,6 +376,16 @@ func (h *Handler) Address() net.Address {
 		return nil
 	}
 	return h.senderSettings.Via.AsAddress()
+}
+
+// TCPKeepaliveInterval is used by protocols with their own physical TCP idle
+// policy. This also handles an idle-only sockopt, which bypasses generic tuning.
+func (h *Handler) TCPKeepaliveInterval() time.Duration {
+	var opt *internet.SocketConfig
+	if h.streamSettings != nil {
+		opt = h.streamSettings.SocketSettings
+	}
+	return internet.TCPKeepaliveFromContext(h.ctx).RetryInterval(opt)
 }
 
 // Dial implements internet.Dialer.
