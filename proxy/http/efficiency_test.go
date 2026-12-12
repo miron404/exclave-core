@@ -157,7 +157,7 @@ func datagramTo(dest net.Destination, size int, tag byte) *buf.Buffer {
 func TestUoTWriterBatches(t *testing.T) {
 	dest := net.UDPDestination(net.ParseAddress("192.0.2.1"), 53)
 	conn := newTunnelConn()
-	rw := newUoTReaderWriter(conn, dest, nil, func(net.Destination) (net.Conn, []byte, error) {
+	rw := newUoTReaderWriter(conn, dest, nil, func(net.Destination, []byte) (net.Conn, []byte, error) {
 		t.Fatal("dialed for the flow's own destination")
 		return nil, nil, nil
 	})
@@ -194,11 +194,14 @@ func TestUoTOtherDestinations(t *testing.T) {
 	b := net.UDPDestination(net.ParseAddress("192.0.2.2"), 443)
 	connA := newTunnelConn()
 	var dialed []*tunnelConn
-	rw := newUoTReaderWriter(connA, a, nil, func(dest net.Destination) (net.Conn, []byte, error) {
+	rw := newUoTReaderWriter(connA, a, nil, func(dest net.Destination, capsules []byte) (net.Conn, []byte, error) {
 		if dest != b {
 			t.Fatal("dialed ", dest)
 		}
 		conn := newTunnelConn()
+		if _, err := conn.Write(capsules); err != nil {
+			t.Fatal(err)
+		}
 		dialed = append(dialed, conn)
 		return conn, nil, nil
 	})

@@ -132,16 +132,14 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	newError("tunneling request to ", target, " via ", c.serverAddress.NetAddr()).WriteToLog(session.ExportIDToError(ctx))
 
 	var firstPayload []byte
-	if target.Network == net.Network_TCP {
-		if reader, ok := link.Reader.(buf.TimeoutReader); ok {
-			if mbuf, _ := reader.ReadMultiBufferTimeout(proxy.FirstPayloadTimeout); mbuf != nil {
-				mlen := mbuf.Len()
-				firstPayload = bytespool.Alloc(mlen)
-				mbuf, _ = buf.SplitBytes(mbuf, firstPayload)
-				firstPayload = firstPayload[:mlen]
-				buf.ReleaseMulti(mbuf)
-				defer bytespool.Free(firstPayload)
-			}
+	if reader, ok := link.Reader.(buf.TimeoutReader); ok {
+		if mbuf, _ := reader.ReadMultiBufferTimeout(proxy.FirstPayloadTimeout); mbuf != nil {
+			mlen := mbuf.Len()
+			firstPayload = bytespool.Alloc(mlen)
+			mbuf, _ = buf.SplitBytes(mbuf, firstPayload)
+			firstPayload = firstPayload[:mlen]
+			buf.ReleaseMulti(mbuf)
+			defer bytespool.Free(firstPayload)
 		}
 	}
 
@@ -160,33 +158,22 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 
 	var writer buf.Writer
 	var reader buf.Reader
-	if target.Network == net.Network_TCP {
-		writer = buf.NewWriter(conn)
-		reader = buf.NewReader(conn)
-	} else if _, ok := conn.(*http3PacketConn); ok {
-		readerWriter := newDatagramReaderWriter(conn, target, func(dest net.Destination) (net.Conn, error) {
-			conn, err := c.setupHTTPTunnel(ctx, dest, dialer, nil)
+	if target.Network == net.Network_UDP {
+		dialFunc := func(dest net.Destination, b []byte) (net.Conn, error) {
+			conn, err := c.setupHTTPTunnel(ctx, dest, dialer, b)
 			if err != nil {
 				return nil, err
 			}
 			newError("tunneling request to ", dest, " via ", c.serverAddress.NetAddr()).WriteToLog(session.ExportIDToError(ctx))
 			return conn, nil
-		})
+		}
+		readerWriter := newUDPReaderWriter(conn, target, dialFunc)
 		defer readerWriter.close()
 		writer = readerWriter
 		reader = readerWriter
 	} else {
-		readerWriter := newUoTReaderWriter(conn, target, func(dest net.Destination) (net.Conn, error) {
-			conn, err := c.setupHTTPTunnel(ctx, dest, dialer, nil)
-			if err != nil {
-				return nil, err
-			}
-			newError("tunneling request to ", dest, " via ", c.serverAddress.NetAddr()).WriteToLog(session.ExportIDToError(ctx))
-			return conn, nil
-		})
-		defer readerWriter.close()
-		writer = readerWriter
-		reader = readerWriter
+		writer = buf.NewWriter(conn)
+		reader = buf.NewReader(conn)
 	}
 
 	requestFunc := func() error {
@@ -275,7 +262,7 @@ func (c *Client) setupHTTPTunnel(ctx context.Context, target net.Destination, di
 		return nil, clientConn.Context().Err()
 	}
 
-	if target.Network != net.Network_TCP && !clientConn.Settings().EnableExtendedConnect {
+	if target.Network == net.Network_UDP && !clientConn.Settings().EnableExtendedConnect {
 		return nil, newError("extended connect not supported")
 	}
 
@@ -286,14 +273,7 @@ func (c *Client) setupHTTPTunnel(ctx context.Context, target net.Destination, di
 	}
 
 	var req *http.Request
-	if target.Network == net.Network_TCP {
-		req = &http.Request{
-			Method: http.MethodConnect,
-			URL:    &url.URL{Host: target.NetAddr()},
-			Header: make(http.Header),
-			Host:   target.NetAddr(),
-		}
-	} else {
+	if target.Network == net.Network_UDP {
 		var targetHost string
 		if target.Address.Family().IsDomain() {
 			targetHost = target.Address.Domain()
@@ -319,6 +299,13 @@ func (c *Client) setupHTTPTunnel(ctx context.Context, target net.Destination, di
 			Host:   u.Host,
 		}
 		req.Header.Set("capsule-protocol", "?1")
+	} else {
+		req = &http.Request{
+			Method: http.MethodConnect,
+			URL:    &url.URL{Host: target.NetAddr()},
+			Header: make(http.Header),
+			Host:   target.NetAddr(),
+		}
 	}
 
 	if c.config.Username != nil || c.config.Password != nil {
@@ -331,26 +318,56 @@ func (c *Client) setupHTTPTunnel(ctx context.Context, target net.Destination, di
 	}
 	req = req.WithContext(ctx)
 
-	if target.Network == net.Network_TCP {
-		if err := stream.SendRequestHeader(req); err != nil {
-			stream.CancelRead(0)
-			stream.Close()
-			clientConn.close()
-			return nil, err
-		}
-		var wg sync.WaitGroup
-		var pErr error
-		wg.Go(func() {
+	if err := stream.SendRequestHeader(req); err != nil {
+		stream.CancelRead(0)
+		stream.Close()
+		clientConn.close()
+		return nil, err
+	}
+	var wg sync.WaitGroup
+	var pErr error
+	wg.Go(func() {
+		switch {
+		case target.Network == net.Network_UDP && clientConn.Settings().EnableDatagrams:
+			// https://github.com/quic-go/quic-go/blob/1dbb5a9c64e137e025976d430776428c59a0cb82/http3/conn.go#L385-L389
+			// Disable fast open for now.
+			// datagram := composeDatagram(firstPayload)
+			// pErr = stream.SendDatagram(datagram.Bytes())
+			// datagram.Release()
+		case target.Network == net.Network_UDP:
+			capsule := composeCapsule(firstPayload)
+			_, pErr = stream.Write(capsule.Bytes())
+			capsule.Release()
+		default:
 			_, pErr = stream.Write(firstPayload)
-		})
-		resp, err := stream.ReadResponse() // nolint: bodyclose
-		if err != nil {
-			stream.CancelRead(0)
-			stream.Close()
-			clientConn.close()
-			return nil, err
 		}
-		wg.Wait()
+	})
+	resp, err := stream.ReadResponse() // nolint: bodyclose
+	if err != nil {
+		stream.CancelRead(0)
+		stream.Close()
+		clientConn.close()
+		return nil, err
+	}
+	wg.Wait()
+	if pErr != nil {
+		resp.Body.Close()
+		stream.CancelRead(0)
+		stream.Close()
+		clientConn.close()
+		return nil, pErr
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		resp.Body.Close()
+		stream.CancelRead(0)
+		stream.Close()
+		return nil, newError("Proxy responded with non 2xx code: " + resp.Status)
+	}
+	if target.Network == net.Network_UDP && clientConn.Settings().EnableDatagrams {
+		// Fast open is disabled, ​call SendDatagram after ReadResponse.
+		datagram := composeDatagram(firstPayload)
+		pErr = stream.SendDatagram(datagram.Bytes())
+		datagram.Release()
 		if pErr != nil {
 			resp.Body.Close()
 			stream.CancelRead(0)
@@ -358,47 +375,16 @@ func (c *Client) setupHTTPTunnel(ctx context.Context, target net.Destination, di
 			clientConn.close()
 			return nil, pErr
 		}
-		if resp.StatusCode < 200 || resp.StatusCode > 299 {
-			resp.Body.Close()
-			stream.CancelRead(0)
-			stream.Close()
-			return nil, newError("Proxy responded with non 2xx code: " + resp.Status)
-		}
-		return &http3Conn{
+		return &http3PacketConn{
+			ctx:    ctx,
 			stream: stream,
 			body:   resp.Body,
 		}, nil
 	} else {
-		err := stream.SendRequestHeader(req)
-		if err != nil {
-			stream.CancelRead(0)
-			stream.Close()
-			return nil, err
-		}
-		resp, err := stream.ReadResponse() // nolint: bodyclose
-		if err != nil {
-			stream.CancelRead(0)
-			stream.Close()
-			return nil, err
-		}
-		if resp.StatusCode < 200 || resp.StatusCode > 299 {
-			resp.Body.Close()
-			stream.CancelRead(0)
-			stream.Close()
-			return nil, newError("Proxy responded with non 2xx code: " + resp.Status)
-		}
-		if clientConn.Settings().EnableDatagrams {
-			return &http3PacketConn{
-				ctx:    ctx,
-				stream: stream,
-				body:   resp.Body,
-			}, nil
-		} else {
-			return &http3Conn{
-				stream: stream,
-				body:   resp.Body,
-			}, nil
-		}
+		return &http3Conn{
+			stream: stream,
+			body:   resp.Body,
+		}, nil
 	}
 }
 

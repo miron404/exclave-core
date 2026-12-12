@@ -45,7 +45,7 @@ type uotReaderWriter struct {
 	dest      net.Destination
 	connLock  sync.Mutex
 	connMap   map[net.Destination]net.Conn
-	dial      func(net.Destination) (net.Conn, []byte, error)
+	dial      func(net.Destination, []byte) (net.Conn, []byte, error)
 	packetCh  chan *packet
 	closed    chan struct{}
 	closeOnce sync.Once
@@ -56,7 +56,7 @@ type uotReaderWriter struct {
 // is what was read past the response headers along with them, which belongs
 // to the capsule stream too, and dial opens a tunnel to another destination
 // in the same way.
-func newUoTReaderWriter(conn net.Conn, dest net.Destination, leftover []byte, dial func(net.Destination) (net.Conn, []byte, error)) *uotReaderWriter {
+func newUoTReaderWriter(conn net.Conn, dest net.Destination, leftover []byte, dial func(net.Destination, []byte) (net.Conn, []byte, error)) *uotReaderWriter {
 	rw := &uotReaderWriter{
 		conn:     conn,
 		dest:     dest,
@@ -145,33 +145,38 @@ func (rw *uotReaderWriter) ReadMultiBuffer() (buf.MultiBuffer, error) {
 	}
 }
 
-// connFor returns the tunnel to dest, opening one if there is none.
-func (rw *uotReaderWriter) connFor(dest net.Destination) (net.Conn, error) {
+// writeDatagrams sends a batch over an existing tunnel, or opens a new
+// tunnel with the batch as its initial payload.
+func (rw *uotReaderWriter) writeDatagrams(dest net.Destination, capsules []byte) error {
 	if dest == rw.dest {
-		return rw.conn, nil
+		_, err := rw.conn.Write(capsules)
+		return err
 	}
 	rw.connLock.Lock()
 	conn, ok := rw.connMap[dest]
 	rw.connLock.Unlock()
 	if ok {
-		return conn, nil
+		if _, err := conn.Write(capsules); err != nil {
+			rw.drop(dest, conn)
+		}
+		return nil
 	}
-	conn, leftover, err := rw.dial(dest)
+	conn, leftover, err := rw.dial(dest, capsules)
 	if err != nil {
-		return nil, err
+		return nil // Only datagrams to this destination are lost.
 	}
 	rw.connLock.Lock()
 	select {
 	case <-rw.closed:
 		rw.connLock.Unlock()
 		conn.Close()
-		return nil, gonet.ErrClosed
+		return gonet.ErrClosed
 	default:
 	}
 	rw.connMap[dest] = conn
 	rw.connLock.Unlock()
 	go rw.readLoop(conn, dest, leftover)
-	return conn, nil
+	return nil
 }
 
 // WriteMultiBuffer sends the datagrams in mb as capsules, with each run of
@@ -179,20 +184,13 @@ func (rw *uotReaderWriter) connFor(dest net.Destination) (net.Conn, error) {
 // each, which over TLS is a record and a system call per datagram.
 func (rw *uotReaderWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 	defer buf.ReleaseMulti(mb)
-	var conn net.Conn
 	var connDest net.Destination
-	chosen := false
 	flush := func() error {
-		if conn == nil || len(rw.pending) == 0 {
+		if len(rw.pending) == 0 {
 			return nil
 		}
-		_, err := conn.Write(rw.pending)
+		err := rw.writeDatagrams(connDest, rw.pending)
 		rw.pending = rw.pending[:0]
-		if err != nil && connDest != rw.dest {
-			// As when it fails to read: only that destination is lost.
-			rw.drop(connDest, conn)
-			return nil
-		}
 		return err
 	}
 	for _, b := range mb {
@@ -203,23 +201,11 @@ func (rw *uotReaderWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 		if b.Endpoint != nil {
 			dest = *b.Endpoint
 		}
-		if !chosen || dest != connDest {
+		if dest != connDest {
 			if err := flush(); err != nil {
 				return err
 			}
-			var err error
-			conn, err = rw.connFor(dest)
-			if err != nil {
-				conn = nil
-			}
 			connDest = dest
-			chosen = true
-		}
-		if conn == nil {
-			// No tunnel to there: the datagram is lost, as it would be on
-			// a path that could not carry it, and so are the rest of this
-			// run rather than each trying to open one again.
-			continue
 		}
 		rw.pending = appendDatagramCapsule(rw.pending, b.Bytes())
 	}

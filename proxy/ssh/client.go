@@ -107,9 +107,6 @@ func (c *Client) Init(config *Config, policyManager policy.Manager) error {
 		Port:    net.Port(config.Port),
 	}
 
-	if config.Password != nil {
-		c.auth = append(c.auth, ssh.Password(*config.Password))
-	}
 	if config.PrivateKey != "" {
 		var signer ssh.Signer
 		var err error
@@ -123,34 +120,47 @@ func (c *Client) Init(config *Config, policyManager policy.Manager) error {
 		}
 		c.auth = append(c.auth, ssh.PublicKeys(signer))
 	}
+	if config.Password != nil {
+		c.auth = append(c.auth, ssh.Password(*config.Password))
+	}
 
-	var publicKeys []ssh.PublicKey
-	if len(config.PublicKey) > 0 {
-		data := []byte(config.PublicKey)
+	var hostKeys []ssh.PublicKey
+	if len(config.HostKey) > 0 {
+		data := []byte(config.HostKey)
 		for len(data) > 0 {
 			publicKey, _, _, rest, err := ssh.ParseAuthorizedKey(data)
 			if err != nil {
 				break
 			}
-			publicKeys = append(publicKeys, publicKey)
+			hostKeys = append(hostKeys, publicKey)
 			data = rest
 		}
+		if len(hostKeys) == 0 {
+			return newError("invalid host key")
+		}
+		if config.SkipHostKeyVerification {
+			return newError("skipHostKeyVerification can't be used with hostKey")
+		}
 	}
-	if len(publicKeys) > 0 {
-		c.hostKeyCallback = func(hostname string, remote net.Addr, key ssh.PublicKey) error {
-			if slices.ContainsFunc(publicKeys, func(publicKey ssh.PublicKey) bool {
-				return bytes.Equal(key.Marshal(), publicKey.Marshal())
+
+	switch {
+	case len(hostKeys) > 0:
+		c.hostKeyCallback = func(hostname string, remote net.Addr, hostKey ssh.PublicKey) error {
+			if slices.ContainsFunc(hostKeys, func(key ssh.PublicKey) bool {
+				return bytes.Equal(hostKey.Marshal(), key.Marshal())
 			}) {
 				return nil
 			}
-			return newError("ssh host key mismatch, server sends ", key.Type(), " ", base64.StdEncoding.EncodeToString(key.Marshal()))
+			return newError("ssh host key mismatch, server sends ", hostKey.Type(), " ", base64.StdEncoding.EncodeToString(hostKey.Marshal())).AtError()
 		}
-	} else {
-		c.hostKeyCallback = func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+	case config.SkipHostKeyVerification:
+		c.hostKeyCallback = func(hostname string, remote net.Addr, hostKey ssh.PublicKey) error {
 			newError("please save host key for verification").AtError().WriteToLog()
-			newError(key.Type(), " ", base64.StdEncoding.EncodeToString(key.Marshal())).AtError().WriteToLog()
+			newError(hostKey.Type(), " ", base64.StdEncoding.EncodeToString(hostKey.Marshal())).AtError().WriteToLog()
 			return nil
 		}
+	default:
+		return newError("missing host key")
 	}
 	c.keepaliveInterval = config.KeepaliveInterval
 	return nil

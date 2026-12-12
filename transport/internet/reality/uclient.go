@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -101,8 +102,8 @@ func uclient(ctx context.Context, conn net.Conn, dest net.Destination, config *C
 		utlsConfig.ServerName = dest.Address.String()
 	}
 	uConn.serverName = utlsConfig.ServerName
-	fingerprint := getFingerprint(config.Fingerprint)
-	if fingerprint == nil {
+	fingerprint, ok := fingerprints[config.Fingerprint]
+	if !ok {
 		return nil, newError("REALITY: failed to get fingerprint").AtError()
 	}
 	uConn.UConn = utls.UClient(conn, utlsConfig, *fingerprint)
@@ -122,6 +123,9 @@ func uclient(ctx context.Context, conn net.Conn, dest net.Destination, config *C
 				return nil, err
 			}
 			hello.Raw = raw
+		}
+		if err := uConn.BuildHandshakeState(); err != nil {
+			return nil, newError("REALITY: unable to build client hello")
 		}
 	} else if config.DisableX25519Mlkem768 {
 		for _, extension := range uConn.Extensions {
@@ -144,6 +148,44 @@ func uclient(ctx context.Context, conn net.Conn, dest net.Destination, config *C
 		}
 		if err := uConn.BuildHandshakeState(); err != nil {
 			return nil, newError("REALITY: unable to build client hello")
+		}
+	}
+	switch fingerprint.Client {
+	case "Chrome", "Edge": // utls.helloChrome, utls.helloEdge
+		// not used, for defensive programming only
+		versionString := fingerprint.Version
+		if index := strings.IndexFunc(versionString, func(r rune) bool {
+			return r < '0' || r > '9'
+		}); index >= 0 {
+			versionString = versionString[:index]
+		}
+		if version, err := strconv.Atoi(versionString); err == nil && version >= 122 {
+			var alpn []string
+			for _, ext := range uConn.Extensions {
+				if ext, ok := ext.(*utls.ALPNExtension); ok {
+					alpn = ext.AlpnProtocols
+					break
+				}
+			}
+			uConn.Extensions = slices.DeleteFunc(uConn.Extensions, func(ext utls.TLSExtension) bool {
+				switch ext := ext.(type) {
+				case *utls.ApplicationSettingsExtension:
+					ext.SupportedProtocols = slices.DeleteFunc(ext.SupportedProtocols, func(v string) bool {
+						return !slices.Contains(alpn, v)
+					})
+					return len(ext.SupportedProtocols) == 0
+				case *utls.ApplicationSettingsExtensionNew:
+					ext.SupportedProtocols = slices.DeleteFunc(ext.SupportedProtocols, func(v string) bool {
+						return !slices.Contains(alpn, v)
+					})
+					return len(ext.SupportedProtocols) == 0
+				default:
+					return false
+				}
+			})
+			if err := uConn.BuildHandshakeState(); err != nil {
+				return nil, newError("REALITY: unable to build client hello")
+			}
 		}
 	}
 	hello := uConn.HandshakeState.Hello

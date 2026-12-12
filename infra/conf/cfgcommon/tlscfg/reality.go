@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 	"syscall"
 
 	"github.com/golang/protobuf/proto"
@@ -117,7 +116,7 @@ func (c *REALITYConfig) Build() (proto.Message, error) {
 			return nil, err
 		}
 		config.Version = c.Version
-		config.Fingerprint = strings.ToLower(c.Fingerprint)
+		config.Fingerprint = c.Fingerprint
 		if len(c.ServerNames) != 0 {
 			return nil, newError(`non-empty "serverNames", please use "serverName" instead`)
 		}

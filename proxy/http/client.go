@@ -132,19 +132,31 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	dest := server.Destination()
 
 	var firstPayload []byte
-	if target.Network == net.Network_TCP {
-		if reader, ok := link.Reader.(buf.TimeoutReader); ok {
-			// 0-RTT optimization for HTTP/2: If the payload comes very soon, it can be
-			// transmitted together. Note we should not get stuck here, as the payload may
-			// not exist (considering to access MySQL database via a HTTP proxy, where the
-			// server sends hello to the client first).
-			waitTime := proxy.FirstPayloadTimeout
-			if c.h1SkipWaitForReply {
-				// Some server require first write to be present in client hello.
-				// Increase timeout to if the client have explicitly requested to skip waiting for reply.
-				waitTime = time.Second
-			}
-			if mbuf, _ := reader.ReadMultiBufferTimeout(waitTime); mbuf != nil {
+	var pendingPackets buf.MultiBuffer
+	defer func() { buf.ReleaseMulti(pendingPackets) }()
+	if reader, ok := link.Reader.(buf.TimeoutReader); ok {
+		// If data is already available, send it when opening the tunnel.
+		waitTime := proxy.FirstPayloadTimeout
+		if target.Network == net.Network_TCP && c.h1SkipWaitForReply {
+			waitTime = time.Second
+		}
+		if mbuf, _ := reader.ReadMultiBufferTimeout(waitTime); mbuf != nil {
+			if target.Network == net.Network_UDP {
+				// Preserve packet boundaries and leave packets to other destinations
+				// for the writer, which opens a separate tunnel for each one.
+				pendingPackets = mbuf
+				for len(pendingPackets) != 0 {
+					packet := pendingPackets[0]
+					if packet != nil && packet.Endpoint != nil && *packet.Endpoint != target {
+						break
+					}
+					if packet != nil {
+						firstPayload = appendDatagramCapsule(firstPayload, packet.Bytes())
+						packet.Release()
+					}
+					pendingPackets = pendingPackets[1:]
+				}
+			} else {
 				mlen := mbuf.Len()
 				firstPayload = bytespool.Alloc(mlen)
 				mbuf, _ = buf.SplitBytes(mbuf, firstPayload)
@@ -161,13 +173,6 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 		return newError("failed to find an available destination").Base(err)
 	}
 	defer conn.Close()
-	if target.Network == net.Network_TCP {
-		if _, ok := conn.(*http2Conn); !ok && !c.h1SkipWaitForReply {
-			if _, err := conn.Write(firstPayload); err != nil {
-				return err
-			}
-		}
-	}
 	// What was read past the response headers. Over TCP it is the start of
 	// the stream; over UDP it is the start of the capsule stream, which has to
 	// be parsed, not handed on as a datagram.
@@ -196,8 +201,8 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 		writer = newCoalescingWriter(conn)
 		reader = buf.NewReader(conn)
 	} else {
-		readerWriter := newUoTReaderWriter(conn, target, leftover, func(dest net.Destination) (net.Conn, []byte, error) {
-			conn, firstResp, err := c.setupHTTPTunnel(ctx, server.Destination(), dest, user, dialer, nil, false)
+		readerWriter := newUoTReaderWriter(conn, target, leftover, func(dest net.Destination, capsules []byte) (net.Conn, []byte, error) {
+			conn, firstResp, err := c.setupHTTPTunnel(ctx, server.Destination(), dest, user, dialer, capsules, false)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -209,8 +214,16 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 		reader = readerWriter
 	}
 
+	firstPackets := pendingPackets
+	pendingPackets = nil // The request goroutine now owns these buffers.
 	requestFunc := func() error {
 		defer timer.SetTimeout(p.Timeouts.DownlinkOnly)
+		if len(firstPackets) > 0 {
+			if err := writer.WriteMultiBuffer(firstPackets); err != nil {
+				return err
+			}
+			timer.Update()
+		}
 		return buf.Copy(link.Reader, writer, buf.UpdateActivity(timer))
 	}
 	responseFunc := func() error {
@@ -248,9 +261,7 @@ func (c *Client) setupHTTPTunnel(ctx context.Context, dest net.Destination, targ
 	}
 
 	connectHTTP1 := func(rawConn net.Conn, isTLS bool) (net.Conn, buf.MultiBuffer, error) {
-		if target.Network == net.Network_TCP {
-			req.Header.Set("Proxy-Connection", "Keep-Alive")
-		} else {
+		if target.Network == net.Network_UDP {
 			req.Method = http.MethodGet
 			req.Header.Set("Connection", "Upgrade")
 			req.Header.Set("Upgrade", "connect-udp")
@@ -296,9 +307,11 @@ func (c *Client) setupHTTPTunnel(ctx context.Context, dest net.Destination, targ
 			}
 			req.URL = u
 			req.Host = u.Host
+		} else {
+			req.Header.Set("Proxy-Connection", "Keep-Alive")
 		}
 		switch {
-		case target.Network != net.Network_TCP:
+		case target.Network == net.Network_UDP:
 			err := req.WriteProxy(rawConn)
 			if err != nil {
 				return nil, nil, err
@@ -328,12 +341,7 @@ func (c *Client) setupHTTPTunnel(ctx context.Context, dest net.Destination, targ
 		if err != nil {
 			return nil, nil, err
 		}
-		if target.Network == net.Network_TCP {
-			if resp.StatusCode < 200 || resp.StatusCode > 299 {
-				resp.Body.Close()
-				return nil, nil, newError("Proxy responded with non 2xx code: " + resp.Status)
-			}
-		} else {
+		if target.Network == net.Network_UDP {
 			if resp.StatusCode != http.StatusSwitchingProtocols {
 				resp.Body.Close()
 				return nil, nil, newError("Proxy responded with non 101 code: " + resp.Status)
@@ -345,6 +353,17 @@ func (c *Client) setupHTTPTunnel(ctx context.Context, dest net.Destination, targ
 			if resp.Header.Get("Upgrade") != "connect-udp" {
 				resp.Body.Close()
 				return nil, nil, newError("invalid response \"Upgrade\" header")
+			}
+		} else {
+			if resp.StatusCode < 200 || resp.StatusCode > 299 {
+				resp.Body.Close()
+				return nil, nil, newError("Proxy responded with non 2xx code: " + resp.Status)
+			}
+		}
+		if len(firstPayload) != 0 && (target.Network == net.Network_UDP || !writeFirstPayloadInH1) {
+			if _, err := rawConn.Write(firstPayload); err != nil {
+				resp.Body.Close()
+				return nil, nil, err
 			}
 		}
 		if bufferedReader.Buffered() > 0 {
@@ -360,7 +379,7 @@ func (c *Client) setupHTTPTunnel(ctx context.Context, dest net.Destination, targ
 	}
 
 	connectHTTP2 := func(clientConn *http2ClientConn) (net.Conn, bool, error) {
-		if target.Network != net.Network_TCP {
+		if target.Network == net.Network_UDP {
 			req.Header.Set(":protocol", "connect-udp")
 			req.Header.Set("capsule-protocol", "?1")
 			var targetHost string
@@ -403,26 +422,19 @@ func (c *Client) setupHTTPTunnel(ctx context.Context, dest net.Destination, targ
 		}
 		body := newStreamBody()
 		req.Body = body
-		var pErr error
-		var wg sync.WaitGroup
-		wg.Add(1)
-		go func() {
-			if target.Network == net.Network_TCP {
-				_, pErr = body.Write(firstPayload)
+		// An empty streamBody accepts the initial payload without blocking.
+		if len(firstPayload) != 0 {
+			if _, err := body.Write(firstPayload); err != nil {
+				return nil, true, err
 			}
-			wg.Done()
-		}()
+		}
 		resp, err := clientConn.RoundTrip(req) // nolint: bodyclose
 		if err != nil {
+			body.Close()
 			if strings.Contains(err.Error(), "extended connect not supported") {
 				return nil, false, newError("extended connect not supported")
 			}
 			return nil, true, err
-		}
-		wg.Wait()
-		if pErr != nil {
-			resp.Body.Close()
-			return nil, true, pErr
 		}
 		if resp.StatusCode < 200 || resp.StatusCode > 299 {
 			resp.Body.Close()
@@ -440,7 +452,7 @@ func (c *Client) setupHTTPTunnel(ctx context.Context, dest net.Destination, targ
 
 	if elem != nil {
 		clientConn := elem.Value.(*http2ClientConn)
-		if clientConn.CanTakeNewRequest() {
+		if clientConn.canTakeNewRequest() {
 			proxyConn, shouldClose, err := connectHTTP2(clientConn)
 			if shouldClose {
 				c.cachedH2Mutex.Lock()

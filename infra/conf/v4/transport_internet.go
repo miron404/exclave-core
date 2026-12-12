@@ -437,6 +437,7 @@ type SplitHTTPConfig struct {
 	ScMaxBufferedPosts   int64                `json:"scMaxConcurrentPosts"`
 	ParseXForwardedFor   bool                 `json:"parseXForwardedFor"`
 	Xmux                 *XmuxConfig          `json:"xmux"`
+	ChromeParrot         bool                 `json:"chromeParrot"`
 	DownloadSettings     *XHTTPDownloadConfig `json:"downloadSettings"`
 	UseBrowserForwarding bool                 `json:"useBrowserForwarding"`
 }
@@ -480,15 +481,9 @@ func (c *XHTTPDownloadConfig) Build() (*splithttp.DownloadConfig, error) {
 			tlsSettings = &tlscfg.TLSConfig{}
 		}
 		if tlsSettings.Fingerprint != "" {
-			imitate := strings.ToLower(tlsSettings.Fingerprint)
-			imitate = strings.TrimPrefix(imitate, "hello")
-			switch imitate {
-			case "chrome", "firefox", "safari", "ios", "edge", "360", "qq":
-				imitate += "_auto"
-			}
 			utlsSettings := &tlscfg.UTLSConfig{
 				TLSConfig: tlsSettings,
-				Imitate:   imitate,
+				Imitate:   tlsSettings.Fingerprint,
 			}
 			us, err := utlsSettings.Build()
 			if err != nil {
@@ -579,6 +574,7 @@ func (c *SplitHTTPConfig) Build() (proto.Message, error) {
 		SessionIDTable:       c.SessionIDTable,
 		SessionIDLength:      c.SessionIDLength,
 		ParseXForwardedFor:   c.ParseXForwardedFor,
+		ChromeParrot:         c.ChromeParrot,
 		UseBrowserForwarding: c.UseBrowserForwarding,
 	}
 	if config.XPaddingKey == "" {
@@ -754,15 +750,9 @@ func (c *StreamConfig) Build() (*internet.StreamConfig, error) {
 			tlsSettings = &tlscfg.TLSConfig{}
 		}
 		if tlsSettings.Fingerprint != "" {
-			imitate := strings.ToLower(tlsSettings.Fingerprint)
-			imitate = strings.TrimPrefix(imitate, "hello")
-			switch imitate {
-			case "chrome", "firefox", "safari", "ios", "edge", "360", "qq":
-				imitate += "_auto"
-			}
 			utlsSettings := &tlscfg.UTLSConfig{
 				TLSConfig: tlsSettings,
-				Imitate:   imitate,
+				Imitate:   tlsSettings.Fingerprint,
 			}
 			us, err := utlsSettings.Build()
 			if err != nil {
