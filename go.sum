@@ -166,8 +166,8 @@ github.com/metacubex/utls v1.9.0-alpha.1/go.mod h1:kncGGVhFaoGn5M3pFe3SXhZCzsbCJ
 github.com/miekg/dns v1.0.14/go.mod h1:W1PPwlIAgtquWBMBEV9nkV9Cazfe8ScdGz/Lj7v3Nrg=
 github.com/miekg/dns v1.1.74 h1:L8cDl5Wp6b/17P0GWzWj1kikjJZ1iGhoqSwcxpM1Vok=
 github.com/miekg/dns v1.1.74/go.mod h1:ZUqmJcMPWPy+rZbk6jrZnjjQKlVG6rWqurbnm1tD50w=
-github.com/miron404/connect-ip-go v0.0.0-20261105213659-8b2b443f3230 h1:ou4x00y8zAKbpUNIu3hAppNd3GI9j5aAofPmVQzSlto=
-github.com/miron404/connect-ip-go v0.0.0-20261105213659-8b2b443f3230/go.mod h1:SQOf6SR5Qj7Zmj2WyWlqFUAUeSHSbUKU1vSe4sQY8i0=
+github.com/miron404/connect-ip-go v0.0.0-20261212174350-659ee05c8a15 h1:bsTyJLpuWZ/Ns1N5Wfkxq7zXiqz7UgSfI1mhEN+3yVk=
+github.com/miron404/connect-ip-go v0.0.0-20261212174350-659ee05c8a15/go.mod h1:lHd5n/p8jW1bVKCpZTce30BYc3Cfnq73AlUWwnpos/A=
 github.com/mitchellh/cli v1.0.0/go.mod h1:hNIlj7HEI86fIcpObd7a0FcrxTWetlwJDGcceTlRvqc=
 github.com/mitchellh/go-homedir v1.0.0/go.mod h1:SfyaCUpYCn1Vlf4IUYiD9fPX4A5wJrkLzIz1N1q0pr0=
 github.com/mitchellh/go-homedir v1.1.0/go.mod h1:SfyaCUpYCn1Vlf4IUYiD9fPX4A5wJrkLzIz1N1q0pr0=

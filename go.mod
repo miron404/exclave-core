@@ -19,7 +19,7 @@ require (
 	github.com/google/go-cmp v0.7.0
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/miekg/dns v1.1.74
-	github.com/miron404/connect-ip-go v0.0.0-20261105213659-8b2b443f3230
+	github.com/miron404/connect-ip-go v0.0.0-20261212174350-659ee05c8a15
 	github.com/pires/go-proxyproto v0.16.0
 	github.com/quic-go/quic-go v0.66.0
 	github.com/refraction-networking/utls v1.8.3-0.20261118233537-360383f893fb
