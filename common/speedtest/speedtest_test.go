@@ -209,23 +209,41 @@ func TestCancel(t *testing.T) {
 
 func TestRunRejectsUnmeasurableOrTruncatedResponse(t *testing.T) {
 	socket := startInstance(t)
-	for _, tc := range []struct {
-		name, length string
-		want         error
-	}{
-		{"single byte", "1", errTooShort},
-		{"truncated", "16384", io.ErrUnexpectedEOF},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, length := range []string{"1", "16384"} {
+		t.Run("length="+length, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Length", tc.length)
+				w.Header().Set("Content-Length", length)
 				w.Write([]byte{1})
 			}))
 			defer server.Close()
 			result, err := NewTest(socket).Run(server.URL, 1<<20, 1, 5000, 1000, nil)
-			if result != nil || !errors.Is(err, tc.want) {
-				t.Fatalf("got %+v, %v; want %v", result, err, tc.want)
+			// Depending on when IPC forwards EOF, a truncated response
+			// reports either a read error or no measurable sample.
+			if result != nil || !(errors.Is(err, errTooShort) || (length != "1" && errors.Is(err, io.ErrUnexpectedEOF))) {
+				t.Fatalf("expected a rejected sample, got %+v, %v", result, err)
 			}
 		})
+	}
+}
+
+func TestRunRejectsReadErrorAfterData(t *testing.T) {
+	socket := startInstance(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, buf, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		buf.WriteString("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ndata\r\n")
+		buf.Flush()
+		time.Sleep(20 * time.Millisecond)
+		buf.WriteString("4\r\nmore\r\ninvalid\r\n")
+		buf.Flush()
+	}))
+	defer server.Close()
+	result, err := NewTest(socket).Run(server.URL, 1<<20, 1, 5000, 1000, nil)
+	if result != nil || err == nil || errors.Is(err, errTooShort) {
+		t.Fatalf("expected a read error after partial data, got %+v, %v", result, err)
 	}
 }

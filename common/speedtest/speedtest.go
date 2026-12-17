@@ -139,7 +139,9 @@ func (t *Test) Run(link string, maxBytes int64, connections int32, connectTimeou
 		return nil, errNoData
 	}
 	elapsed := m.elapsed().Milliseconds()
-	if elapsed < 1 {
+	// An IPC relay can delay EOF until the timer fires. Waiting after a
+	// single burst cannot turn it into a measurable transfer.
+	if !m.hasSample() || elapsed < 1 {
 		return nil, errTooShort
 	}
 	result := &Result{Bytes: total, ElapsedMillis: elapsed}
@@ -299,6 +301,11 @@ func (m *meter) stopped() bool {
 	return m.over.Load()
 }
 
+func (m *meter) hasSample() bool {
+	first := m.firstByte.Load()
+	return first != 0 && m.lastByte.Load()-first >= int64(time.Millisecond)
+}
+
 func (m *meter) elapsed() time.Duration {
 	end := m.timeUpAt.Load()
 	if end == 0 {
@@ -315,10 +322,10 @@ func (m *meter) report(listener Listener, done <-chan struct{}) {
 		case <-done:
 			return
 		case <-ticker.C:
-			first := m.firstByte.Load()
-			if first == 0 {
+			if !m.hasSample() {
 				continue
 			}
+			first := m.firstByte.Load()
 			if elapsed := time.Duration(m.now() - first).Milliseconds(); elapsed > 0 {
 				listener.OnProgress(m.bytes.Load(), elapsed)
 			}
