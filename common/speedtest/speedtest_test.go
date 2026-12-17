@@ -1,7 +1,9 @@
 package speedtest
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -109,7 +111,10 @@ func TestRunStopsAtDuration(t *testing.T) {
 func TestRunMeasuresShortResponseToItsEnd(t *testing.T) {
 	socket := startInstance(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write(make([]byte, 1<<20))
+		w.Write(make([]byte, 1<<19))
+		w.(http.Flusher).Flush()
+		time.Sleep(10 * time.Millisecond)
+		w.Write(make([]byte, 1<<19))
 	}))
 	defer server.Close()
 
@@ -139,7 +144,7 @@ func TestRunOpensSeparateConnections(t *testing.T) {
 
 	// The freedom outbound sets a field of its own on its first connection,
 	// which the race detector catches when several make the first at once.
-	if _, err := NewTest(socket).Run(server.URL, 1, 1, 5000, 10000, nil); err != nil {
+	if _, err := NewTest(socket).Run(server.URL, 1, 1, 5000, 10000, nil); !errors.Is(err, errTooShort) {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -199,5 +204,28 @@ func TestCancel(t *testing.T) {
 	}
 	if took := time.Since(began); took > 2*time.Second {
 		t.Fatalf("canceling took %v", took)
+	}
+}
+
+func TestRunRejectsUnmeasurableOrTruncatedResponse(t *testing.T) {
+	socket := startInstance(t)
+	for _, tc := range []struct {
+		name, length string
+		want         error
+	}{
+		{"single byte", "1", errTooShort},
+		{"truncated", "16384", io.ErrUnexpectedEOF},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Length", tc.length)
+				w.Write([]byte{1})
+			}))
+			defer server.Close()
+			result, err := NewTest(socket).Run(server.URL, 1<<20, 1, 5000, 1000, nil)
+			if result != nil || !errors.Is(err, tc.want) {
+				t.Fatalf("got %+v, %v; want %v", result, err, tc.want)
+			}
+		})
 	}
 }

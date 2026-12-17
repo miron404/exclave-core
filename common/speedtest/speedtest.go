@@ -41,6 +41,7 @@ const (
 var (
 	errConnectTimeout = errors.New("no response within the connect timeout")
 	errCanceled       = errors.New("canceled")
+	errTooShort       = errors.New("download too short to measure; try a larger file or limit")
 	errNoData         = errors.New("no data received")
 )
 
@@ -86,8 +87,8 @@ func (t *Test) Cancel() {
 // Run downloads link over parallel connections until maxBytes have arrived
 // in all, durationMillis have passed since the first byte, or every response
 // has ended. Each connection has connectTimeoutMillis to get its response
-// headers. A test that got some data before it ended still has a result,
-// whatever stopped it.
+// headers. A truncated transfer or an interval below the resolution of
+// the result cannot yield a reliable rate.
 func (t *Test) Run(link string, maxBytes int64, connections int32, connectTimeoutMillis int32, durationMillis int32, listener Listener) (*Result, error) {
 	request, err := http.NewRequest(http.MethodGet, link, nil)
 	if err != nil {
@@ -128,19 +129,20 @@ func (t *Test) Run(link string, maxBytes int64, connections int32, connectTimeou
 	if t.ctx.Err() != nil {
 		return nil, errCanceled
 	}
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
 	total := m.bytes.Load()
 	if total == 0 {
-		for _, err := range errs {
-			if err != nil {
-				return nil, err
-			}
-		}
 		return nil, errNoData
 	}
-	result := &Result{
-		Bytes:         total,
-		ElapsedMillis: max(m.elapsed().Milliseconds(), 1),
+	elapsed := m.elapsed().Milliseconds()
+	if elapsed < 1 {
+		return nil, errTooShort
 	}
+	result := &Result{Bytes: total, ElapsedMillis: elapsed}
 	for _, connect := range connects {
 		if connect > 0 && (result.ConnectMillis == 0 || connect.Milliseconds() < result.ConnectMillis) {
 			result.ConnectMillis = max(connect.Milliseconds(), 1)
@@ -264,7 +266,9 @@ func (m *meter) add(n int) bool {
 		m.firstByte.Store(now)
 		m.window = time.AfterFunc(m.duration, m.timeUp)
 	})
-	m.lastByte.Store(now)
+	// Parallel readers can finish their updates out of timestamp order.
+	for last := m.lastByte.Load(); now > last && !m.lastByte.CompareAndSwap(last, now); last = m.lastByte.Load() {
+	}
 	if m.bytes.Add(int64(n)) >= m.maxBytes {
 		m.end()
 		return false
@@ -315,7 +319,9 @@ func (m *meter) report(listener Listener, done <-chan struct{}) {
 			if first == 0 {
 				continue
 			}
-			listener.OnProgress(m.bytes.Load(), time.Duration(m.now()-first).Milliseconds())
+			if elapsed := time.Duration(m.now() - first).Milliseconds(); elapsed > 0 {
+				listener.OnProgress(m.bytes.Load(), elapsed)
+			}
 		}
 	}
 }
