@@ -36,6 +36,9 @@ type liveness struct {
 
 	// received counts packets read from the session.
 	received atomic.Uint64
+	// The outgoing pump is the only writer. Track which receive count
+	// preceded its latest send, even while a previous check is running.
+	lastSendMark atomic.Uint64
 	// armed is set while a check is pending, so that a stream of sends arms
 	// one timer rather than one each.
 	armed   atomic.Bool
@@ -46,13 +49,22 @@ func newLiveness(ping func(context.Context) error, fail func(error)) *liveness {
 	return &liveness{ping: ping, fail: fail}
 }
 
-// sent notes that a packet went out. It is called for every packet, so all it
-// does in the common case is one atomic load.
+// sent coalesces a burst of writes into one check.
 func (l *liveness) sent() {
-	if l == nil || l.armed.Load() || !l.armed.CompareAndSwap(false, true) {
+	if l == nil || l.stopped.Load() {
 		return
 	}
 	mark := l.received.Load()
+	if l.lastSendMark.Load() != mark {
+		l.lastSendMark.Store(mark)
+	}
+	l.arm(mark)
+}
+
+func (l *liveness) arm(mark uint64) {
+	if l.armed.Load() || !l.armed.CompareAndSwap(false, true) {
+		return
+	}
 	time.AfterFunc(livenessWait, func() { l.check(mark) })
 }
 
@@ -64,7 +76,15 @@ func (l *liveness) heard() {
 }
 
 func (l *liveness) check(mark uint64) {
-	defer l.armed.Store(false)
+	defer func() {
+		// Disarm before checking for later sends so a concurrent send
+		// either starts its own timer or is observed here.
+		l.armed.Store(false)
+		next := l.lastSendMark.Load()
+		if next != mark && !l.stopped.Load() && l.received.Load() == next {
+			l.arm(next)
+		}
+	}()
 	if l.stopped.Load() || l.received.Load() != mark {
 		return
 	}

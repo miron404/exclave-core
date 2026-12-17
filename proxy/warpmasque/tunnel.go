@@ -349,10 +349,9 @@ func (t *tunnel) maintain(ctx context.Context, o *Outbound, dialer internet.Dial
 		backoff = reconnectDelayMin
 		newError("MASQUE tunnel established").AtInfo().WriteToLog()
 
-		if _, err := sess.ipConn.WritePacketBuffer(*pending.buf, datagramContextIDHeadroom, pending.n); err != nil {
-			newError("failed to send the first packet").Base(err).AtDebug().WriteToLog()
-		}
-		t.release(pending)
+		// Transfer ownership to the pump so the first packet gets the same
+		// accounting, liveness, MTU and retry handling as every other packet.
+		first := pending
 		pending = outgoingPacket{}
 
 		errChan := make(chan error, 2)
@@ -378,7 +377,7 @@ func (t *tunnel) maintain(ctx context.Context, o *Outbound, dialer internet.Dial
 		go func() {
 			defer wg.Done()
 			defer close(icmpQueue)
-			errChan <- t.pumpToTunnel(pumpCtx, sess, icmpQueue)
+			errChan <- t.pumpToTunnel(pumpCtx, sess, icmpQueue, first)
 		}()
 		go func() {
 			defer wg.Done()
@@ -473,17 +472,20 @@ func (t *tunnel) takeNetworkChange() {
 // A packet taken for a session that has ended, or one the session could not
 // send because it had just closed, is carried over to the next session rather
 // than dropped: it is what wants that session.
-func (t *tunnel) pumpToTunnel(ctx context.Context, sess *ipSession, icmpQueue chan<- []byte) error {
+func (t *tunnel) pumpToTunnel(ctx context.Context, sess *ipSession, icmpQueue chan<- []byte, first outgoingPacket) error {
 	for {
-		var p outgoingPacket
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case packet, ok := <-t.packets:
-			if !ok {
-				return os.ErrClosed
+		p := first
+		first = outgoingPacket{}
+		if p.buf == nil {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case packet, ok := <-t.packets:
+				if !ok {
+					return os.ErrClosed
+				}
+				p = packet
 			}
-			p = packet
 		}
 		if ctx.Err() != nil {
 			t.carry(p)

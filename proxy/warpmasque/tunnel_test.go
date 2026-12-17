@@ -49,7 +49,7 @@ func TestFirstPacketAfterSessionLossReachesTheSupervisor(t *testing.T) {
 
 	pumpCtx, cancelPump := context.WithCancel(context.Background())
 	pumpDone := make(chan error, 1)
-	go func() { pumpDone <- tun.pumpToTunnel(pumpCtx, nil, make(chan []byte, 1)) }()
+	go func() { pumpDone <- tun.pumpToTunnel(pumpCtx, nil, make(chan []byte, 1), outgoingPacket{}) }()
 	time.Sleep(50 * time.Millisecond)
 
 	cancelPump() // the session is lost
@@ -152,5 +152,18 @@ func TestFailedDialWaitsForDemand(t *testing.T) {
 	time.Sleep(3500 * time.Millisecond)
 	if n := dialer.dials.Load(); n != 1 {
 		t.Fatalf("dialed %d times; once nothing wants to send, a failed tunnel must stay quiet", n)
+	}
+}
+
+func TestCanceledPumpCarriesInitialPacket(t *testing.T) {
+	tun := &tunnel{carried: make(chan outgoingPacket, 1)}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	first := outgoingPacket{buf: new([]byte), n: 1}
+	if err := tun.pumpToTunnel(ctx, nil, nil, first); !errors.Is(err, context.Canceled) {
+		t.Fatalf("unexpected result: %v", err)
+	}
+	if got, ok := tun.takeCarried(); !ok || got != first {
+		t.Fatal("initial packet was lost")
 	}
 }

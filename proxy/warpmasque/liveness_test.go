@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/net/http2"
@@ -191,4 +192,18 @@ func TestLivenessFindsAPathThatDiedBeyondAProxy(t *testing.T) {
 	case <-time.After(livenessWait + livenessPingTimeout + time.Second):
 		t.Fatal("a session behind a dead path was kept")
 	}
+}
+
+func TestLivenessRechecksUnansweredSendAfterReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var pings atomic.Int32
+		l := newLiveness(func(context.Context) error { pings.Add(1); return nil }, func(err error) { t.Error(err) })
+		l.sent()
+		l.heard()
+		l.sent()
+		time.Sleep(3 * livenessWait)
+		if got := pings.Load(); got != 1 {
+			t.Fatalf("got %d pings after unanswered second send, want 1", got)
+		}
+	})
 }
